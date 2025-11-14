@@ -1,0 +1,191 @@
+version: '3.8'
+
+services:
+  evolution-api:
+    image: atendai/evolution-api:v2.1.1
+    container_name: evolution-api
+    restart: always
+    ports:
+      - "${EVOLUTION_PORT}:8080"
+    env_file:
+      - .env
+    volumes:
+      - evolution_instances:/evolution/instances
+    networks:
+      - chat_network
+  # ------------------------------------
+  # 1. Ollama - Servidor de LLMs
+  # ------------------------------------
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "${OLLAMA_PORT}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - chat_network
+    restart: unless-stopped
+    # Para GPU (Linux/Nvidia):
+    # runtime: nvidia
+    # environment:
+    #   - NVIDIA_VISIBLE_DEVICES=all
+
+  # ------------------------------------
+  # 2. Qdrant - Banco de Dados Vetorial
+  # ------------------------------------
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    ports:
+      - "${QDRANT_PORT}:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # ------------------------------------
+  # 3. PostgreSQL - Banco de Dados Relacional
+  # ------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # ------------------------------------
+  # 4. n8n - Automação/Workflow Engine
+  # ------------------------------------
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    ports:
+      - "${N8N_PORT}:5678"
+    environment:
+      - N8N_HOST=${N8N_HOST}
+      - N8N_PORT=${N8N_PORT}
+      - WEBHOOK_URL=${WEBHOOK_URL}
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - GENERIC_TIMEZONE=America/Sao_Paulo
+      - NODE_ENV=production
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_SECURE_COOKIE=false
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD}
+      - DB_TYPE=${DB_TYPE}
+      - DB_POSTGRESDB_HOST=${DB_POSTGRESDB_HOST}
+      - DB_POSTGRESDB_DATABASE=${DB_POSTGRESDB_DATABASE}
+      - DB_POSTGRESDB_USER=${DB_POSTGRESDB_USER}
+      - DB_POSTGRESDB_PASSWORD=${DB_POSTGRESDB_PASSWORD}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - chat_network
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    
+  # ------------------------------------
+  # 5. Loki - Agregador de Logs (Observabilidade)
+  # ------------------------------------
+  loki:
+    image: grafana/loki:latest
+    container_name: loki
+    ports:
+      # Porta para a API de ingestão de logs
+      - "${LOKI_PORT}:3100" 
+    volumes:
+      - loki_data:/loki
+      - ./config/loki-config.yml:/etc/loki/config.yml
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # ------------------------------------
+  # 6. Promtail - Agente de Logs (Observabilidade)
+  # ------------------------------------
+  promtail:
+    image: grafana/promtail:latest
+    container_name: promtail
+    volumes:
+      # Certifique-se que o caminho do socket Docker está correto para o seu SO (Linux/Mac)
+      - /var/run/docker.sock:/var/run/docker.sock 
+      - ./config/promtail-config.yml:/etc/promtail/config.yml
+      - promtail_data:/tmp/positions
+    command: -config.file=/etc/promtail/config.yml
+    networks:
+      - chat_network
+    # DEPENDS_ON é importante para garantir que o Loki esteja tentando iniciar
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  # ------------------------------------
+  # 7. Grafana - Dashboard e Analytics (Observabilidade)
+  # ------------------------------------
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      # Porta da interface web do Grafana
+      - "${GRAFANA_PORT}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks:
+      - chat_network
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  # ------------------------------------
+  # 8. (Opcional) pgAdmin - Interface para PostgreSQL
+  # ------------------------------------
+  pgadmin:
+    # ... (Mantenha a configuração do pgadmin)
+    image: dpage/pgadmin4
+    container_name: pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "8080:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    networks:
+      - chat_network
+    depends_on:
+      - postgres
+    restart: unless-stopped
+
+# ------------------------------------
+# Volumes para Persistência de Dados
+# ------------------------------------
+volumes:
+  ollama_data:
+  qdrant_data:
+  postgres_data:
+  n8n_data:
+  pgadmin_data:
+  loki_data:
+  promtail_data:
+  grafana_data:
+  evolution_instances: 
+
+# ------------------------------------
+# Rede de Comunicação
+# ------------------------------------
+networks:
+  chat_network:
+    driver: bridge
